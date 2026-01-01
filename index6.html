@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flowing Pastel Shader</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #000;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100vh;
+        }
+    </style>
+</head>
+<body>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script>
+        const vertexShader = `
+            varying vec2 vUv;
+            void main() {
+                vUv = uv;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+        `;
+
+        const fragmentShader = `
+            uniform float iTime;
+            uniform vec2 iResolution;
+            varying vec2 vUv;
+
+            mat2 rot(float a) {
+                float s = sin(a), c = cos(a);
+                return mat2(c, -s, s, c);
+            }
+
+            float hash(vec2 p) {
+                return fract(sin(dot(p, vec2(23.1, 91.7))) * 12345.678);
+            }
+
+            vec2 curl(vec2 uv, float t, float seed) {
+                float n1 = sin(uv.x * 3.1 + t * 1.3 + seed) * cos(uv.y * 4.2 + t * 0.7 + seed * 1.3);
+                float n2 = cos(uv.x * 4.7 + t * 0.9 + seed * 1.7) * sin(uv.y * 3.3 + t * 1.1 + seed * 2.3);
+                
+                n1 += 0.5 * sin(uv.x * 7.2 + t * 1.7 + seed * 3.1) * cos(uv.y * 8.1 + t * 0.5);
+                n2 += 0.5 * cos(uv.x * 6.5 + t * 0.8) * sin(uv.y * 5.9 + t * 1.4 + seed * 1.9);
+                
+                return vec2(n1, n2) * 0.7;
+            }
+
+            vec2 getFlowDirection(vec2 uv, float t, int layer) {
+                float layerF = float(layer);
+                
+                float angle = 0.0;
+                
+                if (layer == 0) {
+                    angle = sin(t * 0.15) * 1.2 + cos(t * 0.08) * 0.7;
+                } else if (layer == 1) {
+                    angle = sin(t * 0.22 + 1.57) * 0.8 + cos(t * 0.12) * 0.4;
+                } else if (layer == 2) {
+                    angle = sin(t * 0.3 + 3.14) * 1.5 + cos(t * 0.18 + 2.0) * 0.9;
+                } else {
+                    angle = sin(t * (0.1 + layerF * 0.05) + layerF) * 2.0;
+                }
+                
+                angle += sin(uv.x * 8.0 + t * 0.5) * 0.3 * layerF;
+                angle += cos(uv.y * 7.0 + t * 0.7) * 0.2 * layerF;
+                
+                return vec2(cos(angle), sin(angle));
+            }
+
+            float linearTimeCycle(float baseTime, float period, float offset) {
+                float cycle = mod(baseTime + offset, period);
+                return cycle;
+            }
+
+            float easeTimeCycle(float baseTime, float period, float offset) {
+                float cycle = mod(baseTime + offset, period) / period;
+                float eased = cycle * cycle * (3.0 - 2.0 * cycle);
+                return eased * period;
+            }
+
+            void main() {
+                vec2 fragCoord = vUv * iResolution;
+                vec2 uv = fragCoord / iResolution.xy;
+                
+                float flowBaseTime = iTime * 0.55;
+                float densityBaseTime = iTime * 0.15;
+                float colorBaseTime = iTime * 0.35;
+                float globalBaseTime = iTime * 0.25;
+                
+                float flowTime = linearTimeCycle(flowBaseTime, 100.0, 0.0);
+                float densityTime = linearTimeCycle(densityBaseTime, 80.0, 50.0);
+                float colorTime = easeTimeCycle(colorBaseTime, 110.0, 25.0);
+                float globalTime = linearTimeCycle(globalBaseTime, 180.0, 75.0);
+                
+                float time = flowTime; 
+             
+                vec2 flow = vec2(0.0);
+                vec2 multiFlow = vec2(0.0);
+                
+                for(int i = 0; i < 8; i++) {
+                    float fi = float(i);
+                    
+                    float layerOffset = fi * 12.5;
+                    float lt = linearTimeCycle(time * (0.5 + fi * 0.05), 100.0, layerOffset);
+                    
+                    float scale = 1.5 + fi * 0.8;
+                    vec2 q = uv * scale;
+                    
+                    vec2 layerDir = getFlowDirection(uv, lt, i);
+                    
+                    float rotation = atan(layerDir.y, layerDir.x);
+                    q *= rot(rotation + lt * 0.2 * (1.0 + 0.3 * sin(lt * 0.5)));
+                    
+                    q.x += sin(q.y * 4.0 + lt * 2.0) * 0.3;
+                    q.y += cos(q.x * 3.5 + lt * 1.8) * 0.3;
+                    
+                    vec2 F = curl(q * (2.5 + fi * 0.7), lt, fi * 123.456);
+                    
+                    float speedVar = 0.7 + 0.3 * sin(lt * 0.7 + fi);
+                    
+                    if (i < 6) {
+                        flow += F * (0.1 * speedVar / (1.0 + fi * 0.4));
+                    }
+                    
+                    if (i < 4) {
+                        multiFlow += F * layerDir * (0.05 / (1.0 + fi * 0.3));
+                    }
+                }
+                
+                flow = flow * 3.0 + multiFlow * 0.3;
+                
+                vec2 distortedUV = uv + flow * 0.45;
+                
+                float density = 0.0;
+                float thickness = 0.0;
+                
+                for(int i = 0; i < 4; i++) {
+                    float fi = float(i);
+                    
+                    float layerOffset = fi * 8.3;
+                    float lt = linearTimeCycle(densityTime * (0.4 + fi * 0.2), 80.0, layerOffset);
+                    
+                    vec2 p = distortedUV * (2.8 + fi * 1.5);
+                    
+                    p *= rot(lt * 0.4 + fi * 0.5);
+                    
+                    density += sin(p.x * 8.0 + lt * 1.5) *
+                               cos(p.y * 8.0 + lt * 1.9) *
+                               (0.2 / (1.0 + fi * 0.3));
+                    
+                    if (i < 3) {
+                        thickness += abs(sin(p.x * 6.0 + lt * 1.2) *
+                                        sin(p.y * 5.0 + lt * 1.4)) *
+                                    (0.15 / (1.0 + fi * 0.4));
+                    }
+                }
+                
+                float globalPulse = 0.15 * sin(globalTime * 0.6) + 0.1 * cos(globalTime * 0.9);
+                density += globalPulse;
+                thickness += globalPulse * 0.5;
+                
+                float finalDensity = mix(density, thickness, 0.4);
+                
+                float baseHue = colorTime * 0.01;
+                
+                float hueShift1 = 0.4 * sin(distortedUV.x * 3.0) +
+                                  0.3 * cos(distortedUV.y * 2.5) +
+                                  0.2 * sin((distortedUV.x + distortedUV.y) * 2.5);
+                
+                float hueShift2 = 0.3 * sin(distortedUV.x * 2.0) +
+                                  0.4 * cos(distortedUV.y * 3.5) +
+                                  0.25 * sin((distortedUV.x * 1.8 + distortedUV.y * 2.2) * 2.0);
+                
+                float densityHueShift = finalDensity * 0.5;
+                
+                float hue1 = fract(baseHue + hueShift1 * 0.5 + densityHueShift);
+                float hue2 = fract(baseHue * 1.2 + hueShift2 * 0.6 + densityHueShift * 0.7 + 0.2);
+                float hue3 = fract(baseHue * 0.8 + (hueShift1 + hueShift2) * 0.4 + densityHueShift * 0.4 + 0.4);
+                
+                vec3 color1 = 0.5 + 0.5 * cos(6.28318 * (hue1 + vec3(0.0, 0.33, 0.67)));
+                vec3 color2 = 0.5 + 0.5 * cos(6.28318 * (hue2 + vec3(0.1, 0.23, 0.45)));
+                vec3 color3 = 0.5 + 0.5 * cos(6.28318 * (hue3 + vec3(0.67, 0.05, 0.33)));
+                
+                vec3 baseColor = mix(color1, color2, 0.5);
+                baseColor = mix(baseColor, color3, 0.3);
+                
+                vec3 pastelColor = mix(baseColor, vec3(0.9, 0.9, 0.9), 0.4);
+                
+                pastelColor += vec3(0.15, 0.15, 0.15);
+                
+                float brightness = 0.7 + finalDensity * 0.5;
+                pastelColor *= brightness;
+                
+                float colorVariation = sin(distortedUV.x * 5.0 + globalTime * 0.3) * 0.1 +
+                                      cos(distortedUV.y * 4.0 + globalTime * 0.4) * 0.1;
+                pastelColor += vec3(colorVariation * 0.3, colorVariation * 0.2, -colorVariation * 0.1);
+                
+                pastelColor = clamp(pastelColor, 0.0, 1.0);
+                
+                float glow = sin(finalDensity * 15.0 + globalTime * 1.8) * 0.15 + 0.1;
+                pastelColor += vec3(glow * 0.8, glow * 0.9, glow);
+                
+                vec3 bgColor = vec3(0.85, 0.87, 0.90);
+                
+                float bgVariation = sin(uv.x * 3.0 + globalTime * 0.1) * 0.1 +
+                                   cos(uv.y * 2.5 + globalTime * 0.15) * 0.1;
+                bgColor += vec3(bgVariation * 0.05, bgVariation * 0.03, -bgVariation * 0.02);
+                
+                bgColor = clamp(bgColor, 0.0, 1.0);
+                
+                float alpha = clamp(0.3 + finalDensity * 0.6, 0.15, 0.85);
+                
+                vec3 col = mix(bgColor, pastelColor, alpha);
+                
+                col = pow(col, vec3(1.25));
+                
+                vec2 center = uv - 0.5;
+                float vignette = 1.0 - dot(center, center) * 0.3;
+                col *= vignette;
+                
+                col = mix(col, vec3(0.95, 0.94, 0.93), 0.05);
+                
+                gl_FragColor = vec4(col, 0.9);
+            }
+        `;
+
+        let scene, camera, renderer, material;
+        let startTime = Date.now();
+
+        function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const geometry = new THREE.PlaneGeometry(2, 2);
+            material = new THREE.ShaderMaterial({
+                vertexShader: vertexShader,
+                fragmentShader: fragmentShader,
+                uniforms: {
+                    iTime: { value: 0 },
+                    iResolution: { value: new THREE.Vector2(window.innerWidth, window.innerHeight) }
+                }
+            });
+
+            const mesh = new THREE.Mesh(geometry, material);
+            scene.add(mesh);
+
+            window.addEventListener('resize', onResize);
+        }
+
+        function onResize() {
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            material.uniforms.iResolution.value.set(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            material.uniforms.iTime.value = (Date.now() - startTime) * 0.001;
+            renderer.render(scene, camera);
+        }
+
+        init();
+        animate();
+    </script>
+</body>
+</html>
